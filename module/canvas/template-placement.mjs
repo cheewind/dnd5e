@@ -17,6 +17,16 @@ export default class TemplatePlacement extends BasePlacement {
   }
 
   /* -------------------------------------------- */
+  /*  Properties                                  */
+  /* -------------------------------------------- */
+
+  /**
+   * Current token that is highlighted when placing an emanation.
+   * @type {Token5e}
+   */
+  #hoveredToken;
+
+  /* -------------------------------------------- */
   /*  Placement                                   */
   /* -------------------------------------------- */
 
@@ -29,7 +39,10 @@ export default class TemplatePlacement extends BasePlacement {
     switch ( type ) {
       case "circle": return { ...data, radius: size };
       case "cone": return { ...data, angle: CONFIG.MeasuredTemplate.defaults.angle, radius: size };
-      case "emanation": return { base: { ...data }, radius: size }; // TODO: Make this work properly
+      case "emanation": return {
+        base: { ...data, width: 1, height: 1, shape: 4, type: "token" },
+        radius: size, type: "emanation"
+      };
       case "ray":
       case "line": return { ...data, length: size, width, type: "line" };
       case "rect":
@@ -57,12 +70,54 @@ export default class TemplatePlacement extends BasePlacement {
   /* -------------------------------------------- */
 
   /** @override */
+  _finishPlacement(event, preview, placement) {
+    if ( this.#hoveredToken ) {
+      this.#hoveredToken?._onHoverOut(event);
+      this.#hoveredToken = null;
+    }
+  }
+
+  /* -------------------------------------------- */
+
+  /** @override */
   _onMovePlacement(event, preview, placement) {
     const shape = preview.shapes[0].toObject();
     const local = event.data.getLocalPosition(this.layer);
-    const dest = !event.shiftKey ? this.layer.getSnappedPoint(local) : local;
-    placement.x = shape.x = dest.x;
-    placement.y = shape.y = dest.y;
+    if ( placement.type === "emanation" ) {
+      const rectangle = new PIXI.Rectangle(local.x, local.y, 1, 1);
+      const hoveredToken = canvas.tokens.quadtree.getObjects(rectangle, {
+        collisionTest: ({ t }) => t.visible && !t.document.isSecret
+      }).first();
+      if ( hoveredToken?.document && (hoveredToken !== this.#hoveredToken) ) {
+        this.#hoveredToken = hoveredToken;
+        this.#hoveredToken._onHoverIn(event);
+        placement.token = hoveredToken.document.id;
+        shape.base.width = hoveredToken.document.width;
+        shape.base.height = hoveredToken.document.height;
+        shape.base.shape = hoveredToken.document.shape;
+      } else if ( !hoveredToken?.document && this.#hoveredToken ) {
+        this.#hoveredToken._onHoverOut(event);
+        this.#hoveredToken = null;
+        delete placement.token;
+        shape.base.width = 1;
+        shape.base.height = 1;
+        shape.base.shape = CONST.TOKEN_SHAPES.RECTANGLE_1; // TODO: Is there a better way to select this?
+      }
+      if ( hoveredToken ) {
+        placement.base.x = shape.base.x = hoveredToken.x;
+        placement.base.y = shape.base.y = hoveredToken.y;
+      } else {
+        const dest = !event.shiftKey ? this.layer.getSnappedPoint(local) : local;
+        const centerPoint = canvas.grid.getCenterPoint(dest);
+        const topLeftPoint = canvas.grid.getTopLeftPoint(dest); // TODO: Is there no better API for this calculation?
+        placement.base.x = shape.base.x = dest.x - (centerPoint.x - topLeftPoint.x);
+        placement.base.y = shape.base.y = dest.y - (centerPoint.y - topLeftPoint.y);
+      }
+    } else {
+      const dest = !event.shiftKey ? this.layer.getSnappedPoint(local) : local;
+      placement.x = shape.x = dest.x;
+      placement.y = shape.y = dest.y;
+    }
     preview.updateSource({ shapes: [shape] });
   }
 
@@ -116,18 +171,27 @@ export default class TemplatePlacement extends BasePlacement {
      */
     if ( Hooks.call("dnd5e.preCreateMeasuredTemplate", activity, config) === false ) return null;
 
-    const shapes = await TemplatePlacement.place(config);
-    if ( !shapes?.length ) return null;
+    const placements = await TemplatePlacement.place(config);
+    if ( !placements?.length ) return null;
 
-    // TODO: If type=emanation and stationary=false, create multiple templates
-    // Otherwise only a single template is created with multiple shapes
+    const combinedShapes = [];
+    const splitShapes = [];
+    for ( const placement of placements ) {
+      if ( placement.token ) {
+        const { x, y, width, height, shape } = canvas.scene.tokens.get(placement.token);
+        Object.assign(placement.base, { x, y, width, height, shape });
+      }
+      if ( !placement.token || target.stationary ) combinedShapes.push(placement);
+      else splitShapes.push([placement]);
+    }
 
     const rollData = activity.getRollData();
-    const regionData = [foundry.utils.mergeObject({
+    const regionData = [combinedShapes, ...splitShapes].map(shapes => shapes.length ? foundry.utils.mergeObject({
       // TODO: Should the activity name be included?
+      // TODO: Include count if more than one created?
       name: `${activity.item.name} [${game.user.name}]`,
       color: game.user.color,
-      shapes: shapes.map(({ index, ...data }) => data),
+      shapes: shapes.map(({ index, token, ...data }) => data),
       // TODO: Set elevation based on shape's height
       levels: [canvas.level.id],
       restriction: {
@@ -136,7 +200,7 @@ export default class TemplatePlacement extends BasePlacement {
         // TODO: What about templates like Fireball that flow around walls?
         type: "move"
       },
-      // TODO: Set attachedToken if type=emanation and stationary=false and token clicked on
+      attachedToken: target.stationary ? undefined : shapes[0].token,
       visibility: CONST.REGION_VISIBILITY.ALWAYS,
       highlightMode: "coverage",
       flags: {
@@ -152,7 +216,7 @@ export default class TemplatePlacement extends BasePlacement {
           spellLevel: rollData.item.level
         }
       }
-    }, createData)];
+    }, createData) : null).filter(_ => _);
 
     /**
      * A hook event that fires after templates have been placed by the player but before they have been created.

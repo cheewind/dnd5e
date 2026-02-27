@@ -120,6 +120,8 @@ export default class BasePlacement {
    */
   async place() {
     this.#createPreviews();
+    const activeLayer = canvas.activeLayer;
+    this.layer.activate();
     try {
       const placements = [];
       let total = 0;
@@ -140,6 +142,7 @@ export default class BasePlacement {
       return placements;
     } finally {
       this.#destroyPreviews();
+      if ( activeLayer !== this.layer ) activeLayer.activate();
     }
   }
 
@@ -243,7 +246,19 @@ export default class BasePlacement {
     canvas.stage.off("pointermove", this.#events.move);
     canvas.stage.off("pointerdown", this.#events.down);
     canvas.app.view.onwheel = null;
+    this._finishPlacement(event, this.#previews[this.#currentPlacement], this.#placements[this.#currentPlacement]);
   }
+
+  /* -------------------------------------------- */
+
+  /**
+   * Perform any final placement cleanup regardless of whether placement was confirmed or canceled.
+   * @param {Event} event              Triggering mouse event.
+   * @param {CanvasDocument} preview   The preview document.
+   * @param {PlacementData} placement  Data for the placement.
+   * @protected
+   */
+  _finishPlacement(event, preview, placement) {}
 
   /* -------------------------------------------- */
 
